@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Binance All-Crypto V-Pattern &amp; Live Trade Scanner</title>
-  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #090d16;
-      --panel: #101622;
-      --panel-2: #161e31;
+      --bg: #0b0f17;
+      --panel: #131a29;
+      --panel-2: #192236;
       --border: #242e46;
-      --text: #e2e8f0;
-      --muted: #8b98b8;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
       --green: #00c875;
       --red: #ff4d6a;
       --blue: #3b82f6;
@@ -22,25 +22,25 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.45;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       padding: 14px;
+      line-height: 1.45;
     }
     .header {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px;
-      align-items: center;
       justify-content: space-between;
+      align-items: center;
+      gap: 12px;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 12px 16px;
       margin-bottom: 12px;
     }
-    .title-block h1 { font-size: 17px; font-weight: 700; color: #fff; }
+    .title-block h1 { font-size: 18px; font-weight: 700; color: #fff; }
     .title-block p { font-size: 12px; color: var(--muted); }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
     .control-group { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
@@ -1102,12 +1102,13 @@
     let knownSymbols = [...FALLBACK_SYMBOLS];
     let volume24hMap = new Map();
 
-    // Звуковое уведомление и 5-секундная белая подсветка новых сигналов
+    // Звуковое уведомление, 5-секундная белая подсветка и время реального обнаружения новых сигналов
     const NEW_HIGHLIGHT_DURATION_MS = 5000;
     let audioCtx = null;
     let hasCompletedInitialScan = false;
     const knownSignalIds = new Set();
     const whiteGlowUntilMap = new Map(); // id -> timestamp (ms)
+    const detectedAtMap = new Map();    // id -> timestamp (ms) когда сигнал впервые увиден сканером
 
     function isWhiteGlowing(id) {
       const expiresAt = whiteGlowUntilMap.get(id);
@@ -1268,7 +1269,25 @@
     function fmtShortTime(unixSec) {
       if (!unixSec) return "—";
       const d = new Date(unixSec * 1000);
-      return d.toISOString().slice(5, 16).replace("T", " ");
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const min = String(d.getMinutes()).padStart(2, "0");
+      return `${mm}-${dd} ${hh}:${min}`;
+    }
+
+    function fmtClockTime(ms) {
+      if (!ms) return "—";
+      return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    // Возвращает актуальное время сигнала: если сигнал новый/обнаружен сканером — текущее время появления, иначе время свечи
+    function getSignalDisplayTime(p) {
+      const detMs = detectedAtMap.get(p.id);
+      if (detMs && (isWhiteGlowing(p.id) || hasCompletedInitialScan)) {
+        return fmtClockTime(detMs);
+      }
+      return fmtShortTime(p.entryTime);
     }
 
     function computeAutoLeverage(slPct) {
@@ -1371,9 +1390,11 @@
 
     function registerPatternsAndNotify(patterns, notifyAllowed = true) {
       let newlyFoundCount = 0;
+      const nowMs = Date.now();
       for (const p of patterns) {
         if (!knownSignalIds.has(p.id)) {
           knownSignalIds.add(p.id);
+          detectedAtMap.set(p.id, nowMs);
           if (hasCompletedInitialScan && notifyAllowed && p.isLiveOpen) {
             markWhiteGlowFor5Sec(p.id);
             newlyFoundCount++;
@@ -1397,7 +1418,7 @@
         if (info) earlyList.push(info);
       });
 
-      earlyList.sort((a, b) => b.pattern.entryTime - a.pattern.entryTime);
+      earlyList.sort((a, b) => (detectedAtMap.get(b.pattern.id) || 0) - (detectedAtMap.get(a.pattern.id) || 0) || (b.pattern.entryTime - a.pattern.entryTime));
       countBadge.textContent = `Активных ранних сигналов (< 50% TP1): ${earlyList.length}`;
       dot.classList.toggle("idle", earlyList.length === 0);
 
@@ -1412,6 +1433,7 @@
         const fin = calcTradeFinance(p, info.curPrice);
         const clampedBarWidth = Math.max(0, Math.min(100, (info.tp1ProgressPct / 50) * 100));
         const isGlowing = isWhiteGlowing(p.id);
+        const signalTimeStr = getSignalDisplayTime(p);
 
         const card = document.createElement("div");
         card.className = `early-card ${isGlowing ? "white-glow-5s" : ""}`;
@@ -1437,7 +1459,7 @@
           </div>
           <div class="early-card-meta">
             <span>TP1 цель: ${fmtPrice(info.targetTp1Price)} (+${p.tp1Pct}%)</span>
-            <span>${fmtShortTime(p.entryTime)}</span>
+            <span>${signalTimeStr}</span>
           </div>
         `;
 
@@ -2033,8 +2055,8 @@
         });
       } else if (sortMode === "recent") {
         coinRepresentatives.sort((a, b) => {
-          const tA = a.hasPattern ? a.pattern.entryTime : 0;
-          const tB = b.hasPattern ? b.pattern.entryTime : 0;
+          const tA = a.hasPattern ? (detectedAtMap.get(a.pattern.id) || a.pattern.entryTime) : 0;
+          const tB = b.hasPattern ? (detectedAtMap.get(b.pattern.id) || b.pattern.entryTime) : 0;
           return (tB - tA) || (b.vol24h - a.vol24h);
         });
       } else if (sortMode === "volume") {
@@ -2103,6 +2125,7 @@
           const tp2Cls = p.hitT2Any ? "hit-tp2" : "";
           const glowCls = isWhiteGlowing(p.id) ? "white-glow-5s" : "";
           const pnlSign = item.pnlUsd >= 0 ? "+" : "";
+          const timeLabel = getSignalDisplayTime(p);
 
           let tpStageBadge = `<span class="badge no">Цель: в ожидании</span>`;
           if (p.hitT2Any) {
@@ -2127,7 +2150,7 @@
             </div>
             <div class="quick-sub">
               <span>V: ${p.isVShape ? "ДА" : "НЕТ"} | Сд: ${item.totalSignalsOnPair} (TP1:${item.anyTp1Count}, TP2:${item.anyTp2Count})</span>
-              <span>${fmtShortTime(p.entryTime)}</span>
+              <span>${timeLabel}</span>
             </div>
           `;
         } else {
@@ -2650,8 +2673,9 @@
       const fin = calcTradeFinance(p, refPrice);
       const pnlSign = fin.pnlUsd >= 0 ? "+" : "";
       const roeSign = fin.roePct >= 0 ? "+" : "";
+      const timeLabel = getSignalDisplayTime(p);
 
-      heading.textContent = `Сделка #${p.tradeNumber} — ${p.symbol} [${p.timeframe}] (Вход ${fmtTime(p.entryTime)})`;
+      heading.textContent = `Сделка #${p.tradeNumber} — ${p.symbol} [${p.timeframe}] (Время сигнала: ${timeLabel})`;
       badges.innerHTML = `
         ${p.isLiveOpen ? `<span class="badge live-open">ТЕКУЩАЯ ОНЛАЙН</span>` : ""}
         <span class="badge ${p.exitDirection === "ВВЕРХ" ? "dir-up" : "dir-down"}">Вышла: ${p.exitDirection}</span>
@@ -2772,6 +2796,7 @@
         const fin = calcTradeFinance(p, priceEntry ? priceEntry.price : null);
         const pSign = fin.pnlUsd >= 0 ? "+" : "";
         const isGlowing = isWhiteGlowing(p.id);
+        const timeLabel = getSignalDisplayTime(p);
 
         const item = document.createElement("div");
         const isSel = selectedPattern && selectedPattern.id === p.id;
@@ -2783,6 +2808,7 @@
             <span>#${p.tradeNumber} ${p.symbol} [${p.timeframe}]</span>
             <div class="badges">
               ${isGlowing ? `<span class="badge new-white-badge">НОВЫЙ (5с)</span>` : ""}
+              <span class="badge">${timeLabel}</span>
               ${p.isLiveOpen ? `<span class="badge live-open">ТЕКУЩАЯ</span>` : ""}
               <span class="badge ${p.exitDirection === "ВВЕРХ" ? "dir-up" : "dir-down"}">${p.exitDirection}</span>
               <span class="badge ${p.isVShape ? "v-yes" : "v-no"}">V: ${p.isVShape ? "ДА" : "НЕТ"}</span>
