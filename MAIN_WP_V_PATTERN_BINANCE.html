@@ -316,6 +316,11 @@
       grid-template-columns: 1fr 1fr;
       gap: 6px;
     }
+    .drawer-bottom-filter {
+      margin-top: 2px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
     .quick-list {
       max-height: 610px;
       overflow-y: auto;
@@ -502,6 +507,7 @@
     .badge.v-yes { background: rgba(59, 130, 246, 0.22); color: #93c5fd; }
     .badge.v-no { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
     .badge.live-open { background: rgba(0, 200, 117, 0.24); color: #6ee7b7; border: 1px solid rgba(0, 200, 117, 0.45); }
+    .badge.fresh-age { background: rgba(34, 211, 238, 0.2); color: #67e8f9; border: 1px solid rgba(34, 211, 238, 0.4); }
     .trade-lines {
       font-size: 11px;
       color: var(--muted);
@@ -892,6 +898,12 @@
           </label>
         </div>
         <div class="quick-list" id="quickJumpList"></div>
+        <div class="drawer-bottom-filter">
+          <label class="checkbox-label" title="Считать сигнал новым только если он появился недавно и прошло не больше 3 свечей">
+            <input id="onlyNew3CandlesCheckbox" type="checkbox" />
+            <span>Только новые (≤ 3 св.)</span>
+          </label>
+        </div>
       </div>
     </aside>
 
@@ -1064,6 +1076,7 @@
       "JUPUSDT", "STXUSDT", "IMXUSDT", "GRTUSDT", "THETAUSDT", "SANDUSDT", "MANAUSDT", "EOSUSDT", "FLOWUSDT", "GALAUSDT"
     ];
     const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h"];
+    const NEW_SIGNAL_MAX_CANDLES = 3;
 
     const symbolSelect = document.getElementById("symbolSelect");
     const tfSelect = document.getElementById("tfSelect");
@@ -1097,6 +1110,7 @@
     const quickSortSelect = document.getElementById("quickSortSelect");
     const quickDirFilter = document.getElementById("quickDirFilter");
     const dedupSimilarCheckbox = document.getElementById("dedupSimilarCheckbox");
+    const onlyNew3CandlesCheckbox = document.getElementById("onlyNew3CandlesCheckbox");
     const quickJumpList = document.getElementById("quickJumpList");
 
     let knownSymbols = [...FALLBACK_SYMBOLS];
@@ -1109,6 +1123,14 @@
     const knownSignalIds = new Set();
     const whiteGlowUntilMap = new Map(); // id -> timestamp (ms)
     const detectedAtMap = new Map();    // id -> timestamp (ms) когда сигнал впервые увиден сканером
+
+    function isSignalFreshByCandles(pattern) {
+      if (!pattern) return false;
+      const age = typeof pattern.candlesSinceEntry === "number"
+        ? pattern.candlesSinceEntry
+        : Infinity;
+      return age >= 0 && age <= NEW_SIGNAL_MAX_CANDLES;
+    }
 
     function isWhiteGlowing(id) {
       const expiresAt = whiteGlowUntilMap.get(id);
@@ -1395,7 +1417,7 @@
         if (!knownSignalIds.has(p.id)) {
           knownSignalIds.add(p.id);
           detectedAtMap.set(p.id, nowMs);
-          if (hasCompletedInitialScan && notifyAllowed && p.isLiveOpen) {
+          if (hasCompletedInitialScan && notifyAllowed && p.isLiveOpen && isSignalFreshByCandles(p)) {
             markWhiteGlowFor5Sec(p.id);
             newlyFoundCount++;
           }
@@ -1434,6 +1456,7 @@
         const clampedBarWidth = Math.max(0, Math.min(100, (info.tp1ProgressPct / 50) * 100));
         const isGlowing = isWhiteGlowing(p.id);
         const signalTimeStr = getSignalDisplayTime(p);
+        const isFresh3 = isSignalFreshByCandles(p);
 
         const card = document.createElement("div");
         card.className = `early-card ${isGlowing ? "white-glow-5s" : ""}`;
@@ -1441,6 +1464,7 @@
           <div class="early-card-top">
             <span>${p.symbol} [${p.timeframe}] #${p.tradeNumber}</span>
             <div class="badges">
+              ${isFresh3 ? `<span class="badge fresh-age">≤3 св (${p.candlesSinceEntry})</span>` : ""}
               ${isGlowing ? `<span class="badge new-white-badge">НОВЫЙ (5с)</span>` : ""}
               <span class="badge ${p.exitDirection === "ВВЕРХ" ? "dir-up" : "dir-down"}">${p.exitDirection}</span>
               <span class="badge ${p.isVShape ? "v-yes" : "v-no"}">V: ${p.isVShape ? "ДА" : "НЕТ"}</span>
@@ -1864,7 +1888,8 @@
         const hitT2Any = exitDirection === "ВВЕРХ" ? hitTp2Up : hitTp2Down;
         const hitSLAny = exitDirection === "ВВЕРХ" ? hitSlUp : hitSlDown;
         const isClosed = hitT2Any || hitSLAny;
-        const isLiveOpen = !isClosed && (candles.length - 1 - i <= 60);
+        const candlesSinceEntry = candles.length - 1 - i;
+        const isLiveOpen = !isClosed && (candlesSinceEntry <= 60);
         const durationBars = closeIdx - i;
         const exitTime = candles[closeIdx].time;
         const exitMomentLabel = isClosed
@@ -1896,6 +1921,7 @@
           lowTime: candles[lowIdx].time,
           entryTime: entryCandle.time,
           entryPrice,
+          candlesSinceEntry,
           closeTime: exitTime,
           exitTime,
           exitPrice,
@@ -1982,12 +2008,38 @@
       const dirMode = quickDirFilter.value;
       const sortMode = quickSortSelect.value;
       const hideDuplicates = dedupSimilarCheckbox.checked;
+      const onlyNew3Candles = onlyNew3CandlesCheckbox.checked;
 
       let coinRepresentatives = [];
       candlesCache.forEach((entry, key) => {
         const [sym, tf] = key.split("_");
         if (!entry.candles || !entry.candles.length) return;
         const patterns = entry.patterns || [];
+        const freshPatterns = patterns.filter(p => isSignalFreshByCandles(p));
+
+        if (onlyNew3Candles) {
+          if (!freshPatterns.length) return;
+          const liveFresh = freshPatterns.filter(p => p.isLiveOpen);
+          const pick = liveFresh.length ? liveFresh[liveFresh.length - 1] : freshPatterns[freshPatterns.length - 1];
+          const priceEntry = livePrices.get(sym);
+          const fin = calcTradeFinance(pick, priceEntry ? priceEntry.price : null);
+          const anyTp1Count = freshPatterns.filter(p => p.hitT1Any).length;
+          const anyTp2Count = freshPatterns.filter(p => p.hitT2Any).length;
+          coinRepresentatives.push({
+            hasPattern: true,
+            symbol: sym,
+            timeframe: tf,
+            pattern: pick,
+            pnlUsd: fin.pnlUsd,
+            leverage: fin.leverage,
+            vol24h: volume24hMap.get(sym) || 0,
+            totalSignalsOnPair: freshPatterns.length,
+            anyTp1Count,
+            anyTp2Count
+          });
+          return;
+        }
+
         if (patterns.length > 0) {
           const liveP = patterns.filter(p => p.isLiveOpen);
           const pick = liveP.length ? liveP[liveP.length - 1] : patterns[patterns.length - 1];
@@ -2108,11 +2160,15 @@
       }
 
       const tpReachedCount = coinRepresentatives.filter(x => x.hasPattern && (x.pattern.hitT1Any || x.pattern.hitT2Any)).length;
-      quickDrawerTitle.textContent = `Список: ${coinRepresentatives.length} (TP1/2: ${tpReachedCount})`;
+      quickDrawerTitle.textContent = onlyNew3Candles
+        ? `Новые (≤3 св.): ${coinRepresentatives.length}`
+        : `Список: ${coinRepresentatives.length} (TP1/2: ${tpReachedCount})`;
       quickJumpList.innerHTML = "";
 
       if (!coinRepresentatives.length) {
-        quickJumpList.innerHTML = `<div class="status-bar">Нет пар по фильтру. Запустите сканирование или очистите поиск.</div>`;
+        quickJumpList.innerHTML = onlyNew3Candles
+          ? `<div class="status-bar">Нет монет с новым сигналом (прошло не больше 3 свечей). Снимите галочку или дождитесь нового сигнала.</div>`
+          : `<div class="status-bar">Нет пар по фильтру. Запустите сканирование или очистите поиск.</div>`;
         return;
       }
 
@@ -2124,6 +2180,7 @@
           const dirCls = p.exitDirection === "ВВЕРХ" ? "up" : "down";
           const tp2Cls = p.hitT2Any ? "hit-tp2" : "";
           const glowCls = isWhiteGlowing(p.id) ? "white-glow-5s" : "";
+          const isFresh3 = isSignalFreshByCandles(p);
           const pnlSign = item.pnlUsd >= 0 ? "+" : "";
           const timeLabel = getSignalDisplayTime(p);
 
@@ -2143,6 +2200,7 @@
               <span class="badge ${p.exitDirection === "ВВЕРХ" ? "dir-up" : "dir-down"}">${p.exitDirection} ${pnlSign}$${item.pnlUsd.toFixed(2)}</span>
             </div>
             <div class="quick-tp-row">
+              ${isFresh3 ? `<span class="badge fresh-age">≤3 св (${p.candlesSinceEntry})</span>` : ""}
               ${glowCls ? `<span class="badge new-white-badge">НОВЫЙ</span>` : ""}
               <span class="badge ${p.hitT1Any ? "yes" : "no"}">TP1: ${p.hitT1Any ? "ДА" : "НЕТ"}</span>
               <span class="badge ${p.hitT2Any ? "yes" : "no"}">TP2: ${p.hitT2Any ? "ДА" : "НЕТ"}</span>
@@ -2399,7 +2457,7 @@
       const pnlSign = fin.pnlUsd >= 0 ? "+" : "";
       const roeSign = fin.roePct >= 0 ? "+" : "";
 
-      heading.textContent = `Текущая сделка (ОНЛАЙН): #${p.tradeNumber} ${p.symbol} [${p.timeframe}] — ${p.exitDirection}`;
+      heading.textContent = `Текущая сделка (ОНЛАЙН): #${p.tradeNumber} ${p.symbol} [${p.timeframe}] — ${p.exitDirection} (прошло ${p.candlesSinceEntry} св.)`;
       grid.innerHTML = `
         <div class="live-cell"><span>Вход / Текущая цена</span><strong>${fmtPrice(p.entryPrice)} → ${fmtPrice(currentPrice)}</strong></div>
         <div class="live-cell"><span>Ставка $${fin.stakeUsd} | Плечо ${fin.leverage}x</span><strong class="${fin.pnlUsd >= 0 ? "pnl-pos" : "pnl-neg"}">${pnlSign}$${fin.pnlUsd.toFixed(2)} (${roeSign}${fin.roePct.toFixed(1)}% ROE)</strong></div>
@@ -2674,9 +2732,11 @@
       const pnlSign = fin.pnlUsd >= 0 ? "+" : "";
       const roeSign = fin.roePct >= 0 ? "+" : "";
       const timeLabel = getSignalDisplayTime(p);
+      const isFresh3 = isSignalFreshByCandles(p);
 
       heading.textContent = `Сделка #${p.tradeNumber} — ${p.symbol} [${p.timeframe}] (Время сигнала: ${timeLabel})`;
       badges.innerHTML = `
+        ${isFresh3 ? `<span class="badge fresh-age">НОВЫЙ ≤3 СВ (${p.candlesSinceEntry})</span>` : `<span class="badge">Свечей после входа: ${p.candlesSinceEntry}</span>`}
         ${p.isLiveOpen ? `<span class="badge live-open">ТЕКУЩАЯ ОНЛАЙН</span>` : ""}
         <span class="badge ${p.exitDirection === "ВВЕРХ" ? "dir-up" : "dir-down"}">Вышла: ${p.exitDirection}</span>
         <span class="badge ${p.isVShape ? "v-yes" : "v-no"}">V сложился: ${p.isVShape ? "ДА" : "НЕТ"}</span>
@@ -2796,6 +2856,7 @@
         const fin = calcTradeFinance(p, priceEntry ? priceEntry.price : null);
         const pSign = fin.pnlUsd >= 0 ? "+" : "";
         const isGlowing = isWhiteGlowing(p.id);
+        const isFresh3 = isSignalFreshByCandles(p);
         const timeLabel = getSignalDisplayTime(p);
 
         const item = document.createElement("div");
@@ -2807,6 +2868,7 @@
           <div class="trade-top">
             <span>#${p.tradeNumber} ${p.symbol} [${p.timeframe}]</span>
             <div class="badges">
+              ${isFresh3 ? `<span class="badge fresh-age">≤3 св (${p.candlesSinceEntry})</span>` : ""}
               ${isGlowing ? `<span class="badge new-white-badge">НОВЫЙ (5с)</span>` : ""}
               <span class="badge">${timeLabel}</span>
               ${p.isLiveOpen ? `<span class="badge live-open">ТЕКУЩАЯ</span>` : ""}
@@ -2924,6 +2986,7 @@
               updateStatsAndLog();
             } else {
               renderEarlySignalsPanel();
+              renderQuickJumpDrawer();
             }
           }
         } catch (_) {}
@@ -3064,7 +3127,7 @@
       el.addEventListener("input", () => recalculateFromCache());
     });
     outcomeFilter.addEventListener("change", () => updateStatsAndLog());
-    [quickSearchInput, quickSortSelect, quickDirFilter, dedupSimilarCheckbox].forEach(el => {
+    [quickSearchInput, quickSortSelect, quickDirFilter, dedupSimilarCheckbox, onlyNew3CandlesCheckbox].forEach(el => {
       el.addEventListener("input", () => renderQuickJumpDrawer());
       el.addEventListener("change", () => renderQuickJumpDrawer());
     });
